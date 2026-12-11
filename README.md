@@ -14,8 +14,10 @@ Kumpulan aplikasi berbasis `curl.exe` + Python + `openpyxl` untuk mengecek data 
      - `Sisa Hutang` (atau `OS Pembiayaan` untuk kontrak Funding)
      - `Sisa Tenor`
      - `Tanggal PPD`
-3. **Aplikasi Desktop GUI** (`app_gui.py` / `run_gui.bat`)
-   - Menyediakan Form Login, 2 tab modul di atas, serta tombol **Stop** di setiap proses untuk menghentikan pengiriman JSON kapan saja.
+3. **Cek Skip Angsuran / Skip Paid** (`check_skip_paid.py` / `run_skip_paid.bat`)
+   - Mendeteksi kontrak yang ada angsuran **belum terbayar padahal angsuran setelahnya sudah terbayar**, lalu mengisi kolom `Status`, `OS Pembiayaan`, `Angsuran ke Skip`, dan `Angsuran Terakhir` (lihat format di bagian C).
+4. **Aplikasi Desktop GUI** (`app_gui.py` / `run_gui.bat`)
+   - Menyediakan Form Login, 3 tab modul di atas, serta tombol **Stop** di setiap proses untuk menghentikan pengiriman JSON kapan saja.
 
 ## Cara Menggunakan
 
@@ -39,12 +41,42 @@ python check_contracts.py -i input_contracts.xlsx -o input_contracts_result.xlsx
 ```
 Atau klik dua kali `run.bat` (pastikan `API_TOKEN` atau kredensial di `.env` sudah terisi).
 
-### C. Aplikasi GUI
+### C. Modul Cek Skip Angsuran (Skip Paid)
+
+Format Excel/CSV (lihat contoh `3.check.xlsx`) — isi hanya kolom `CONT_NO`; empat kolom lain diisi program (jika belum ada, otomatis ditambahkan di kanan):
+
+| CONT_NO | Status | OS Pembiayaan | Angsuran ke Skip | Angsuran Terakhir |
+|---|---|---|---|---|
+| 010425428951 | Skip Angsuran | | 8 | 11 |
+
+**Aturan:** dari `contractualFlow`, *angsuran terakhir* = nomor `installmentNumber` tertinggi dengan `installmentStatus = PAID`. *Skip* = angsuran yang belum `PAID` dengan nomor lebih kecil dari angsuran terakhir tersebut. Angsuran berstatus `UNPAID` setelah angsuran terakhir **bukan** skip (belum jatuh tempo/belum dibayar wajar). Jika satu nomor muncul lebih dari sekali, entri dengan `version` tertinggi dipakai.
+
+| Kondisi | `Status` | `Angsuran ke Skip` | `Angsuran Terakhir` |
+|---|---|---|---|
+| Ada angsuran di-skip | `Skip Angsuran` | `8`, atau `3, 5` jika lebih dari satu | nomor terakhir terbayar |
+| Tidak ada yang di-skip | `Tidak Skip` | kosong | nomor terakhir terbayar |
+| Belum ada angsuran terbayar | `Belum Ada Pembayaran` | kosong | kosong |
+| `contractualFlow` kosong | `tidak di temukan` | kosong | kosong |
+| API gagal | `ERROR: ...` | kosong | kosong |
+
+`OS Pembiayaan` hanya diisi untuk kontrak **Funding** (`isFunding = true`, otomatis memakai endpoint Funding); untuk **JF** dibiarkan kosong.
+
+- **Cek satu atau beberapa `CONT_NO` langsung (output JSON):**
+  ```powershell
+  python check_skip_paid.py -c 010425428951
+  ```
+- **Cek batch dari file Excel/CSV:**
+  ```powershell
+  python check_skip_paid.py -i 3.check.xlsx -o 3.check_skip_result.xlsx --json-output 3.check_skip_result.json
+  ```
+  Atau jalankan `run_skip_paid.bat` (tanpa argumen untuk batch `3.check.xlsx`, atau `run_skip_paid.bat 010425428951` untuk cek 1 `CONT_NO`). Tanpa `-o`, hasil disimpan ke `<nama_input>_skip_result.<ext>`.
+
+### D. Aplikasi GUI
 
 ```powershell
 python app_gui.py
 ```
-Atau klik dua kali `run_gui.bat`.
+Atau klik dua kali `run_gui.bat`. Tab **3. Cek Skip Angsuran** memakai format dan aturan yang sama dengan modul C.
 
 ## Versioning & Cek Update
 
@@ -58,6 +90,7 @@ Aplikasi menggunakan file [VERSION](file:///d:/Project/NJF/VERSION) (`1.0.0`) da
   python check_contract_status.py --version
   python check_contract_status.py --check-update
   python check_contracts.py --check-update
+  python check_skip_paid.py --version
   ```
 
 ## Konfigurasi `.env`
