@@ -17,6 +17,8 @@ from typing import Any, Callable, TypeVar
 import openpyxl
 from openpyxl.styles import Font
 
+from app_version import APP_VERSION, VersionStatus, check_latest_version
+
 from check_contract_status import (
     DEFAULT_FUNDING_API_URL,
     DEFAULT_INPUT_FILE as DEFAULT_STATUS_INPUT_FILE,
@@ -105,7 +107,7 @@ class ContractCheckerApp:
 
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
-        self.root.title("Contract Checker Suite - Adira Joint Finance")
+        self.root.title(f"Contract Checker Suite v{APP_VERSION} - Adira Joint Finance")
         self.root.geometry("820x640")
         self.root.minsize(720, 560)
 
@@ -119,6 +121,7 @@ class ContractCheckerApp:
         self.stop_event = threading.Event()
         self.is_running = False
         self.active_mode = ""
+        self.version_text_var = tk.StringVar(value=f"Versi v{APP_VERSION} (belum dicek)")
 
         self.login_frame = ttk.Frame(self.root, padding=24)
         self.main_frame = ttk.Frame(self.root, padding=14)
@@ -127,6 +130,7 @@ class ContractCheckerApp:
         self._build_main_view()
         self._show_login()
         self.root.after(100, self._poll_queue)
+        self.root.after(250, lambda: self._check_version_async(show_popup=False))
 
     def _build_login_form(self) -> None:
         card = ttk.LabelFrame(self.login_frame, text="Form Login Aplikasi", padding=20)
@@ -168,6 +172,15 @@ class ContractCheckerApp:
         self.login_btn = ttk.Button(card, text="Login", command=self._on_login_click)
         self.login_btn.grid(row=6, column=0, columnspan=2, sticky="ew", ipady=4)
 
+        ver_row = ttk.Frame(card)
+        ver_row.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+        self.login_version_lbl = ttk.Label(ver_row, textvariable=self.version_text_var, foreground="#555555")
+        self.login_version_lbl.pack(side="left")
+        self.login_check_ver_btn = ttk.Button(
+            ver_row, text="Cek Versi", command=lambda: self._check_version_async(show_popup=True)
+        )
+        self.login_check_ver_btn.pack(side="right")
+
         card.columnconfigure(1, weight=1)
 
     def _build_main_view(self) -> None:
@@ -177,6 +190,12 @@ class ContractCheckerApp:
         self.user_banner_var = tk.StringVar(value="")
         ttk.Label(header, textvariable=self.user_banner_var, font=("Segoe UI", 10, "bold")).pack(side="left")
         ttk.Button(header, text="Logout", command=self._on_logout).pack(side="right")
+        self.main_check_ver_btn = ttk.Button(
+            header, text="Cek Versi", command=lambda: self._check_version_async(show_popup=True)
+        )
+        self.main_check_ver_btn.pack(side="right", padx=(0, 6))
+        self.main_version_lbl = ttk.Label(header, textvariable=self.version_text_var, foreground="#555555")
+        self.main_version_lbl.pack(side="right", padx=(0, 8))
 
         self.notebook = ttk.Notebook(self.main_frame)
         self.notebook.pack(fill="both", expand=True)
@@ -427,6 +446,47 @@ class ContractCheckerApp:
             messagebox.showerror("Error", "Format file harus .xlsx, .xlsm, atau .csv.")
             return None
         return input_path, output_path
+
+    def _check_version_async(self, show_popup: bool = False) -> None:
+        self.version_text_var.set(f"v{APP_VERSION} — memeriksa versi terbaru...")
+        self.login_check_ver_btn.configure(state="disabled")
+        self.main_check_ver_btn.configure(state="disabled")
+
+        def _worker() -> None:
+            ver_status = check_latest_version(repo_dir=self.base_dir)
+            self.ui_queue.put(("version_checked", (ver_status, show_popup)))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _apply_version_status(self, ver_status: VersionStatus, show_popup: bool) -> None:
+        self.login_check_ver_btn.configure(state="normal")
+        self.main_check_ver_btn.configure(state="normal")
+
+        color = "#555555"
+        if ver_status.status == "up_to_date":
+            color = "#1b5e20"
+            label_text = f"v{ver_status.local_version} (Versi terbaru)"
+        elif ver_status.status == "outdated":
+            color = "#b00020"
+            target = ver_status.remote_version or ver_status.remote_commit
+            label_text = f"v{ver_status.local_version} -> Update tersedia ({target})"
+        elif ver_status.status == "ahead":
+            color = "#0d47a1"
+            label_text = f"v{ver_status.local_version} (Lokal lebih baru)"
+        else:
+            label_text = f"v{ver_status.local_version} (Offline/tidak dicek)"
+
+        self.version_text_var.set(label_text)
+        self.login_version_lbl.configure(foreground=color)
+        self.main_version_lbl.configure(foreground=color)
+
+        if show_popup:
+            if ver_status.status == "outdated":
+                messagebox.showwarning("Update Tersedia", ver_status.message)
+            elif ver_status.status == "unknown":
+                messagebox.showinfo("Cek Versi", ver_status.message)
+            else:
+                messagebox.showinfo("Versi Aplikasi", ver_status.message)
 
     def _on_login_click(self) -> None:
         username = self.username_var.get().strip()
@@ -846,6 +906,9 @@ class ContractCheckerApp:
                     self.status_summary_var.set(f"Gagal: {info}")
                     self._append_log(self.status_log_box, f"\n[ERROR] {info}")
                     messagebox.showerror("Error", str(info))
+            elif event == "version_checked":
+                ver_status, show_popup = payload  # type: ignore[misc]
+                self._apply_version_status(ver_status, show_popup)
             elif event == "batch_status_done":
                 self._set_busy(False)
                 success, info, out_info = payload  # type: ignore[misc]
@@ -865,6 +928,9 @@ class ContractCheckerApp:
                     self.status_summary_var.set(f"Gagal: {info}")
                     self._append_log(self.status_log_box, f"\n[ERROR] {info}")
                     messagebox.showerror("Error", str(info))
+            elif event == "version_checked":
+                ver_status, show_popup = payload  # type: ignore[misc]
+                self._apply_version_status(ver_status, show_popup)
 
         self.root.after(100, self._poll_queue)
 

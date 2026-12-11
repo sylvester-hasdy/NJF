@@ -46,6 +46,20 @@ python app_gui.py
 ```
 Atau klik dua kali `run_gui.bat`.
 
+## Versioning & Cek Update
+
+Aplikasi menggunakan file [VERSION](file:///d:/Project/NJF/VERSION) (`1.0.0`) dan modul [app_version.py](file:///d:/Project/NJF/app_version.py) untuk memastikan aplikasi lokal sama dengan versi terbaru di GitHub:
+
+- **Di GUI**: Versi tampil di judul window, halaman Login, dan header utama, serta otomatis dicek saat startup. Klik tombol **Cek Versi** untuk cek manual kapan saja.
+- **Di Terminal**:
+  ```powershell
+  python app_version.py
+  python app_version.py --json
+  python check_contract_status.py --version
+  python check_contract_status.py --check-update
+  python check_contracts.py --check-update
+  ```
+
 ## Konfigurasi `.env`
 
 Salin `.env.example` menjadi `.env` lalu isi `API_USERNAME` & `API_PASSWORD` (untuk login otomatis pada `check_contract_status.py` & `app_gui.py`) atau `API_TOKEN`.
