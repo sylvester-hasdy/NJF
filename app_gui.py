@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Aplikasi GUI (Form Login + 2 Modul: Cek SCHD_NO & Cek Status Kontrak) berbasis Tkinter & curl."""
+"""Aplikasi GUI (Form Login + 3 Modul: Cek SCHD_NO, Cek Status Kontrak & Cek Skip Angsuran) berbasis Tkinter & curl."""
 
 from __future__ import annotations
 
@@ -16,6 +16,8 @@ from typing import Any, Callable, TypeVar
 
 import openpyxl
 from openpyxl.styles import Font
+
+from app_version import APP_VERSION, VersionStatus, check_latest_version
 
 from check_contract_status import (
     DEFAULT_FUNDING_API_URL,
@@ -36,6 +38,12 @@ from check_contracts import (
     normalize_cell_value,
     resolve_curl_binary,
     tally_status,
+)
+from check_skip_paid import (
+    DEFAULT_INPUT_FILE as DEFAULT_SKIP_INPUT_FILE,
+    SkipBatch,
+    summarize_result as summarize_skip_result,
+    to_skip_output_dict,
 )
 
 T = TypeVar("T")
@@ -101,11 +109,11 @@ def execute_cancellable_tasks(
 
 
 class ContractCheckerApp:
-    """GUI Desktop dengan Form Login dan 2 tab pengecekan kontrak via curl."""
+    """GUI Desktop dengan Form Login dan 3 tab pengecekan kontrak via curl."""
 
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
-        self.root.title("Contract Checker Suite - Adira Joint Finance")
+        self.root.title(f"Contract Checker Suite v{APP_VERSION} - Adira Joint Finance")
         self.root.geometry("820x640")
         self.root.minsize(720, 560)
 
@@ -119,6 +127,7 @@ class ContractCheckerApp:
         self.stop_event = threading.Event()
         self.is_running = False
         self.active_mode = ""
+        self.version_text_var = tk.StringVar(value=f"Versi v{APP_VERSION} (belum dicek)")
 
         self.login_frame = ttk.Frame(self.root, padding=24)
         self.main_frame = ttk.Frame(self.root, padding=14)
@@ -127,6 +136,7 @@ class ContractCheckerApp:
         self._build_main_view()
         self._show_login()
         self.root.after(100, self._poll_queue)
+        self.root.after(250, lambda: self._check_version_async(show_popup=False))
 
     def _build_login_form(self) -> None:
         card = ttk.LabelFrame(self.login_frame, text="Form Login Aplikasi", padding=20)
@@ -168,6 +178,15 @@ class ContractCheckerApp:
         self.login_btn = ttk.Button(card, text="Login", command=self._on_login_click)
         self.login_btn.grid(row=6, column=0, columnspan=2, sticky="ew", ipady=4)
 
+        ver_row = ttk.Frame(card)
+        ver_row.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+        self.login_version_lbl = ttk.Label(ver_row, textvariable=self.version_text_var, foreground="#555555")
+        self.login_version_lbl.pack(side="left")
+        self.login_check_ver_btn = ttk.Button(
+            ver_row, text="Cek Versi", command=lambda: self._check_version_async(show_popup=True)
+        )
+        self.login_check_ver_btn.pack(side="right")
+
         card.columnconfigure(1, weight=1)
 
     def _build_main_view(self) -> None:
@@ -177,17 +196,26 @@ class ContractCheckerApp:
         self.user_banner_var = tk.StringVar(value="")
         ttk.Label(header, textvariable=self.user_banner_var, font=("Segoe UI", 10, "bold")).pack(side="left")
         ttk.Button(header, text="Logout", command=self._on_logout).pack(side="right")
+        self.main_check_ver_btn = ttk.Button(
+            header, text="Cek Versi", command=lambda: self._check_version_async(show_popup=True)
+        )
+        self.main_check_ver_btn.pack(side="right", padx=(0, 6))
+        self.main_version_lbl = ttk.Label(header, textvariable=self.version_text_var, foreground="#555555")
+        self.main_version_lbl.pack(side="right", padx=(0, 8))
 
         self.notebook = ttk.Notebook(self.main_frame)
         self.notebook.pack(fill="both", expand=True)
 
         self.schd_tab = ttk.Frame(self.notebook, padding=10)
         self.status_tab = ttk.Frame(self.notebook, padding=10)
+        self.skip_tab = ttk.Frame(self.notebook, padding=10)
         self.notebook.add(self.schd_tab, text="1. Cek Kontrak SCHD_NO (double)")
         self.notebook.add(self.status_tab, text="2. Cek Status Kontrak (5 Kolom + JSON)")
+        self.notebook.add(self.skip_tab, text="3. Cek Skip Angsuran")
 
         self._build_schd_tab()
         self._build_status_tab()
+        self._build_skip_tab()
 
     def _build_schd_tab(self) -> None:
         form = ttk.LabelFrame(self.schd_tab, text="Pengaturan File & API (Cek SCHD_NO)", padding=10)
@@ -311,6 +339,71 @@ class ContractCheckerApp:
         self.status_log_box = ScrolledText(self.status_tab, height=12, state="disabled", font=("Consolas", 9))
         self.status_log_box.pack(fill="both", expand=True)
 
+    def _build_skip_tab(self) -> None:
+        form = ttk.LabelFrame(
+            self.skip_tab,
+            text="Cek Skip Angsuran (CONT_NO -> Status, OS Pembiayaan, Angsuran ke Skip, Angsuran Terakhir)",
+            padding=10,
+        )
+        form.pack(fill="x", pady=(0, 8))
+
+        default_input_path = self.base_dir / DEFAULT_SKIP_INPUT_FILE
+        default_output_path = default_input_path.with_name(
+            f"{default_input_path.stem}_skip_result{default_input_path.suffix}"
+        )
+
+        self.skip_input_var = tk.StringVar(value=str(default_input_path))
+        self.skip_output_var = tk.StringVar(value=str(default_output_path))
+        self.skip_api_url_var = tk.StringVar(value=self.env_vars.get("API_URL", DEFAULT_API_URL))
+        self.skip_workers_var = tk.IntVar(value=5)
+        self.skip_limit_var = tk.IntVar(value=0)
+
+        self._build_file_fields(
+            parent=form,
+            input_var=self.skip_input_var,
+            output_var=self.skip_output_var,
+            api_url_var=self.skip_api_url_var,
+            workers_var=self.skip_workers_var,
+            limit_var=self.skip_limit_var,
+            default_suffix="_skip_result",
+        )
+
+        ttk.Label(
+            self.skip_tab,
+            text=(
+                "Skip = angsuran belum terbayar padahal angsuran setelahnya sudah terbayar. "
+                "Kontrak isFunding=true otomatis memakai endpoint Funding (kolom OS Pembiayaan terisi)."
+            ),
+            foreground="#555555",
+            wraplength=760,
+            justify="left",
+        ).pack(anchor="w", pady=(0, 6))
+
+        actions = ttk.Frame(self.skip_tab)
+        actions.pack(fill="x", pady=(0, 6))
+        self.skip_run_btn = ttk.Button(
+            actions, text="Jalankan Cek Skip Angsuran", command=self._on_run_skip_click
+        )
+        self.skip_run_btn.pack(side="left", ipady=4)
+
+        self.skip_stop_btn = ttk.Button(
+            actions, text="Stop", command=self._on_stop_click, state="disabled"
+        )
+        self.skip_stop_btn.pack(side="left", padx=(6, 0), ipady=4)
+
+        self.skip_progress_var = tk.DoubleVar(value=0.0)
+        ttk.Progressbar(actions, variable=self.skip_progress_var, maximum=100).pack(
+            side="left", fill="x", expand=True, padx=(12, 0)
+        )
+
+        self.skip_summary_var = tk.StringVar(value="Siap dijalankan.")
+        ttk.Label(self.skip_tab, textvariable=self.skip_summary_var, font=("Segoe UI", 9, "bold")).pack(
+            anchor="w", pady=(0, 4)
+        )
+
+        self.skip_log_box = ScrolledText(self.skip_tab, height=12, state="disabled", font=("Consolas", 9))
+        self.skip_log_box.pack(fill="both", expand=True)
+
     def _build_file_fields(
         self,
         parent: ttk.LabelFrame,
@@ -399,9 +492,11 @@ class ContractCheckerApp:
         self.schd_run_btn.configure(state=run_state)
         self.quick_run_btn.configure(state=run_state)
         self.status_run_btn.configure(state=run_state)
+        self.skip_run_btn.configure(state=run_state)
         self.schd_stop_btn.configure(state="normal" if busy and mode == "schd" else "disabled")
         self.quick_stop_btn.configure(state="normal" if busy and mode == "quick" else "disabled")
         self.status_stop_btn.configure(state="normal" if busy and mode == "batch_status" else "disabled")
+        self.skip_stop_btn.configure(state="normal" if busy and mode == "skip" else "disabled")
 
     def _on_stop_click(self) -> None:
         if not self.is_running:
@@ -410,9 +505,13 @@ class ContractCheckerApp:
         self.schd_stop_btn.configure(state="disabled")
         self.quick_stop_btn.configure(state="disabled")
         self.status_stop_btn.configure(state="disabled")
+        self.skip_stop_btn.configure(state="disabled")
         if self.active_mode == "schd":
             self.schd_summary_var.set("Menghentikan proses...")
             self._append_log(self.schd_log_box, "[STOP] Permintaan berhenti dikirim, menghentikan pengiriman JSON...")
+        elif self.active_mode == "skip":
+            self.skip_summary_var.set("Menghentikan proses...")
+            self._append_log(self.skip_log_box, "[STOP] Permintaan berhenti dikirim, menghentikan pengiriman JSON...")
         else:
             self.status_summary_var.set("Menghentikan proses...")
             self._append_log(self.status_log_box, "[STOP] Permintaan berhenti dikirim, menghentikan pengiriman JSON...")
@@ -427,6 +526,47 @@ class ContractCheckerApp:
             messagebox.showerror("Error", "Format file harus .xlsx, .xlsm, atau .csv.")
             return None
         return input_path, output_path
+
+    def _check_version_async(self, show_popup: bool = False) -> None:
+        self.version_text_var.set(f"v{APP_VERSION} — memeriksa versi terbaru...")
+        self.login_check_ver_btn.configure(state="disabled")
+        self.main_check_ver_btn.configure(state="disabled")
+
+        def _worker() -> None:
+            ver_status = check_latest_version(repo_dir=self.base_dir)
+            self.ui_queue.put(("version_checked", (ver_status, show_popup)))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _apply_version_status(self, ver_status: VersionStatus, show_popup: bool) -> None:
+        self.login_check_ver_btn.configure(state="normal")
+        self.main_check_ver_btn.configure(state="normal")
+
+        color = "#555555"
+        if ver_status.status == "up_to_date":
+            color = "#1b5e20"
+            label_text = f"v{ver_status.local_version} (Versi terbaru)"
+        elif ver_status.status == "outdated":
+            color = "#b00020"
+            target = ver_status.remote_version or ver_status.remote_commit
+            label_text = f"v{ver_status.local_version} -> Update tersedia ({target})"
+        elif ver_status.status == "ahead":
+            color = "#0d47a1"
+            label_text = f"v{ver_status.local_version} (Lokal lebih baru)"
+        else:
+            label_text = f"v{ver_status.local_version} (Offline/tidak dicek)"
+
+        self.version_text_var.set(label_text)
+        self.login_version_lbl.configure(foreground=color)
+        self.main_version_lbl.configure(foreground=color)
+
+        if show_popup:
+            if ver_status.status == "outdated":
+                messagebox.showwarning("Update Tersedia", ver_status.message)
+            elif ver_status.status == "unknown":
+                messagebox.showinfo("Cek Versi", ver_status.message)
+            else:
+                messagebox.showinfo("Versi Aplikasi", ver_status.message)
 
     def _on_login_click(self) -> None:
         username = self.username_var.get().strip()
@@ -527,6 +667,30 @@ class ContractCheckerApp:
 
         threading.Thread(
             target=self._run_batch_status_worker,
+            args=(input_path, output_path, api_url, workers, limit),
+            daemon=True,
+        ).start()
+
+    def _on_run_skip_click(self) -> None:
+        if self.is_running:
+            return
+        paths = self._validate_batch_paths(self.skip_input_var.get(), self.skip_output_var.get())
+        if not paths:
+            return
+        input_path, output_path = paths
+
+        self.stop_event.clear()
+        self._set_busy(True, mode="skip")
+        self.skip_progress_var.set(0.0)
+        self.skip_summary_var.set("Memulai pengecekan Skip Angsuran...")
+        self._clear_log(self.skip_log_box)
+
+        api_url = self.skip_api_url_var.get().strip()
+        workers = max(1, int(self.skip_workers_var.get()))
+        limit = max(0, int(self.skip_limit_var.get()))
+
+        threading.Thread(
+            target=self._run_skip_worker,
             args=(input_path, output_path, api_url, workers, limit),
             daemon=True,
         ).start()
@@ -778,6 +942,66 @@ class ContractCheckerApp:
         except Exception as exc:
             self.ui_queue.put(("batch_status_done", (False, str(exc), "")))
 
+    def _fetch_skip_batch(self, unique_cont_nos: list[str], api_url: str, workers: int) -> tuple[dict[str, Any], bool]:
+        results: dict[str, Any] = {}
+        funding_url = self.env_vars.get("API_FUNDING_URL", DEFAULT_FUNDING_API_URL)
+
+        def _on_skip_result(res: Any, done: int, total_items: int) -> bool:
+            results[res.cont_no] = res
+            pct = (done / total_items * 100.0) if total_items else 100.0
+            self.ui_queue.put(
+                ("skip_progress", (pct, f"[{done}/{total_items}] {res.cont_no} -> {summarize_skip_result(res)}"))
+            )
+            if res.http_code in (401, 403):
+                raise PermissionError(f"Sesi/token ditolak server ({res.error}). Silakan login ulang.")
+            return False
+
+        _, stopped = execute_cancellable_tasks(
+            items=unique_cont_nos,
+            workers=workers,
+            stop_event=self.stop_event,
+            task_fn=lambda cont_no: call_status_api_with_curl(
+                cont_no=cont_no,
+                curl_bin=self.curl_bin,
+                api_url=api_url,
+                token=self.access_token,
+                funding_url=funding_url,
+            ),
+            on_result=_on_skip_result,
+        )
+        return results, stopped
+
+    def _run_skip_worker(
+        self,
+        input_path: Path,
+        output_path: Path,
+        api_url: str,
+        workers: int,
+        limit: int,
+    ) -> None:
+        try:
+            batch = SkipBatch(input_path, limit=limit)
+            unique_cont_nos = batch.unique_cont_nos
+            self.ui_queue.put(
+                ("skip_log", f"Memproses {len(batch.target_rows)} baris ({len(unique_cont_nos)} CONT_NO unik)...")
+            )
+            results, stopped = self._fetch_skip_batch(unique_cont_nos, api_url, workers)
+
+            stats, processed_rows = batch.apply(results)
+            stats["stopped"] = stopped
+
+            out_info = ""
+            if processed_rows:
+                batch.save(output_path)
+                json_path = output_path.with_suffix(".json")
+                json_payload = [to_skip_output_dict(results[cont_no]) for _, cont_no in processed_rows]
+                json_path.write_text(json.dumps(json_payload, indent=2, ensure_ascii=False), encoding="utf-8")
+                out_info = f"{output_path}\nJSON: {json_path}"
+
+            self.ui_queue.put(("skip_done", (True, stats, out_info)))
+        except Exception as exc:
+            self.ui_queue.put(("skip_done", (False, str(exc), "")))
+
     def _poll_queue(self) -> None:
         while True:
             try:
@@ -846,6 +1070,34 @@ class ContractCheckerApp:
                     self.status_summary_var.set(f"Gagal: {info}")
                     self._append_log(self.status_log_box, f"\n[ERROR] {info}")
                     messagebox.showerror("Error", str(info))
+            elif event == "skip_log":
+                self._append_log(self.skip_log_box, str(payload))
+            elif event == "skip_progress":
+                pct, msg = payload  # type: ignore[misc]
+                self.skip_progress_var.set(pct)
+                self._append_log(self.skip_log_box, msg)
+            elif event == "skip_done":
+                self._set_busy(False)
+                success, info, out_info = payload  # type: ignore[misc]
+                if success:
+                    stopped = info.get("stopped", False)
+                    prefix = "Dihentikan!" if stopped else "Selesai!"
+                    summary = (
+                        f"{prefix} Diproses: {info['processed']}/{info['total']} | "
+                        f"Skip Angsuran: {info['skip']} | Sukses: {info['sukses']} | Error: {info['error']}"
+                    )
+                    self.skip_summary_var.set(summary)
+                    out_note = f"\nOutput: {out_info}" if out_info else "\nTidak ada file disimpan."
+                    self._append_log(self.skip_log_box, f"\n{summary}{out_note}")
+                    msg_body = f"{summary}\n\nFile disimpan ke:\n{out_info}" if out_info else summary
+                    messagebox.showinfo("Dihentikan" if stopped else "Selesai", msg_body)
+                else:
+                    self.skip_summary_var.set(f"Gagal: {info}")
+                    self._append_log(self.skip_log_box, f"\n[ERROR] {info}")
+                    messagebox.showerror("Error", str(info))
+            elif event == "version_checked":
+                ver_status, show_popup = payload  # type: ignore[misc]
+                self._apply_version_status(ver_status, show_popup)
             elif event == "batch_status_done":
                 self._set_busy(False)
                 success, info, out_info = payload  # type: ignore[misc]
@@ -865,6 +1117,9 @@ class ContractCheckerApp:
                     self.status_summary_var.set(f"Gagal: {info}")
                     self._append_log(self.status_log_box, f"\n[ERROR] {info}")
                     messagebox.showerror("Error", str(info))
+            elif event == "version_checked":
+                ver_status, show_popup = payload  # type: ignore[misc]
+                self._apply_version_status(ver_status, show_popup)
 
         self.root.after(100, self._poll_queue)
 

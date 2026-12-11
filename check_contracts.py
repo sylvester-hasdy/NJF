@@ -19,6 +19,8 @@ from typing import Any
 import openpyxl
 from openpyxl.styles import Font
 
+from app_version import APP_VERSION, check_latest_version
+
 DEFAULT_API_URL = "https://jointfinance.adira.co.id/api/v1/lms/report/contract-status/detail"
 DEFAULT_FUNDING_API_URL = "https://jointfinance.adira.co.id/api/v1/lms/funding/report/contract-status/detail"
 STATUS_MATCH = "double"
@@ -661,11 +663,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--dry-run", action="store_true", help="Tampilkan contoh perintah curl tanpa hit API.")
     parser.add_argument("--show-secrets", action="store_true", help="Tampilkan token penuh saat --dry-run.")
     parser.add_argument("-v", "--verbose", action="store_true", help="Tampilkan log setiap CONT_NO.")
+    parser.add_argument("--version", action="version", version=f"%(prog)s v{APP_VERSION}")
+    parser.add_argument("--check-update", action="store_true", help="Cek apakah versi lokal sama dengan versi terbaru di GitHub.")
     return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    if args.check_update:
+        ver_status = check_latest_version()
+        print(ver_status.message)
+        return 0 if ver_status.status in ("up_to_date", "ahead") else 1
     input_path = Path(args.input)
     if not input_path.is_file():
         print(f"Error: File input tidak ditemukan: {input_path}", file=sys.stderr)
