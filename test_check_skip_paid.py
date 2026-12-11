@@ -284,6 +284,23 @@ class TestBatchEndToEnd(unittest.TestCase):
             out_text = buf.getvalue()
             self.assertIn("Total diproses", out_text)
 
+    def test_regresi_data_live_010425428951_funding_34_angsuran(self) -> None:
+        # Bentuk data live: kontrak Funding, 34 angsuran, #8 UNPAID, #1-7 & #9-11 PAID, #12-34 UNPAID.
+        with tempfile.TemporaryDirectory() as tmp:
+            mock_dir = Path(tmp)
+            unpaid = (8, *range(12, 35))
+            write_mock(mock_dir, "010425428951", make_flow(34, unpaid=unpaid), True, "Rp 25.575.672")
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = csp.main(["-c", "010425428951", "--mock-dir", str(mock_dir)])
+            self.assertEqual(rc, 0)
+            out = json.loads(buf.getvalue())
+            self.assertEqual(out["Status"], "Skip Angsuran")
+            self.assertEqual(out["OS Pembiayaan"], "Rp 25.575.672")
+            self.assertEqual(out["Angsuran ke Skip"], 8)
+            self.assertEqual(out["Angsuran Terakhir"], 11)
+            self.assertEqual(out["contract_type"], "Funding")
+
     def test_xlsx_tanpa_kolom_output_ditambahkan_di_kanan(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)

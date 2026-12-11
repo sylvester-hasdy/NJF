@@ -47,7 +47,7 @@ Format Excel/CSV (lihat contoh `3.check.xlsx`) — isi hanya kolom `CONT_NO`; em
 
 | CONT_NO | Status | OS Pembiayaan | Angsuran ke Skip | Angsuran Terakhir |
 |---|---|---|---|---|
-| 010425428951 | Skip Angsuran | | 8 | 11 |
+| 010425428951 | Skip Angsuran | Rp 25.575.672 | 8 | 11 |
 
 **Aturan:** dari `contractualFlow`, *angsuran terakhir* = nomor `installmentNumber` tertinggi dengan `installmentStatus = PAID`. *Skip* = angsuran yang belum `PAID` dengan nomor lebih kecil dari angsuran terakhir tersebut. Angsuran berstatus `UNPAID` setelah angsuran terakhir **bukan** skip (belum jatuh tempo/belum dibayar wajar). Jika satu nomor muncul lebih dari sekali, entri dengan `version` tertinggi dipakai.
 
@@ -59,7 +59,7 @@ Format Excel/CSV (lihat contoh `3.check.xlsx`) — isi hanya kolom `CONT_NO`; em
 | `contractualFlow` kosong | `tidak di temukan` | kosong | kosong |
 | API gagal | `ERROR: ...` | kosong | kosong |
 
-`OS Pembiayaan` hanya diisi untuk kontrak **Funding** (`isFunding = true`, otomatis memakai endpoint Funding); untuk **JF** dibiarkan kosong.
+`OS Pembiayaan` hanya diisi untuk kontrak **Funding** (`isFunding = true`, otomatis memakai endpoint Funding; contoh di atas adalah kontrak Funding); untuk **JF** dibiarkan kosong.
 
 - **Cek satu atau beberapa `CONT_NO` langsung (output JSON):**
   ```powershell
