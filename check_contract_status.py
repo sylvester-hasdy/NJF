@@ -9,7 +9,6 @@ import getpass
 import json
 import os
 import shutil
-import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -21,6 +20,7 @@ import openpyxl
 from openpyxl.styles import Font
 
 from app_version import APP_VERSION, check_latest_version
+from curl_secure import build_curl_command, format_curl_preview, run_curl
 
 DEFAULT_API_URL = "https://jointfinance.adira.co.id/api/v1/lms/report/contract-status/detail"
 DEFAULT_FUNDING_API_URL = "https://jointfinance.adira.co.id/api/v1/lms/funding/report/contract-status/detail"
@@ -260,83 +260,11 @@ def resolve_curl_binary() -> str:
     raise FileNotFoundError("Binary 'curl' tidak ditemukan di PATH sistem.")
 
 
-def build_curl_command(
-    curl_bin: str,
-    api_url: str,
-    payload: dict[str, Any],
-    token: str = "",
-    cookie: str = "",
-    extra_headers: list[str] | None = None,
-    timeout: int = 30,
-    insecure: bool = False,
-) -> list[str]:
-    """Bangun argumen command line curl."""
-    cmd = [
-        curl_bin,
-        "-sS",
-        "-X",
-        "POST",
-        api_url,
-        "--max-time",
-        str(timeout),
-        "-H",
-        "Content-Type: application/json",
-        "-H",
-        "Accept: application/json",
-    ]
-    if token:
-        clean_token = token.strip()
-        if not clean_token.lower().startswith("bearer "):
-            clean_token = f"Bearer {clean_token}"
-        cmd.extend(["-H", f"Authorization: {clean_token}"])
-    if cookie:
-        cmd.extend(["-H", f"Cookie: {cookie.strip()}"])
-    for header in extra_headers or []:
-        if header.strip():
-            cmd.extend(["-H", header.strip()])
-    if insecure:
-        cmd.append("-k")
-    cmd.extend(["-d", json.dumps(payload, separators=(",", ":"))])
-    cmd.extend(["-w", "\n__HTTP_CODE__:%{http_code}"])
-    return cmd
-
-
-def format_curl_preview(cmd: list[str], show_secrets: bool = False) -> str:
-    """Format command curl agar mudah dibaca / dijalankan manual di terminal."""
-    masked: list[str] = []
-    skip_marker = False
-    for part in cmd:
-        if skip_marker:
-            skip_marker = False
-            continue
-        if part == "-w":
-            skip_marker = True
-            continue
-        if not show_secrets and (
-            part.lower().startswith("authorization:") or part.lower().startswith("cookie:")
-        ):
-            header_name = part.split(":", 1)[0]
-            masked.append(f'"{header_name}: ***"')
-        elif any(ch in part for ch in (' ', '"', '{', '}')):
-            escaped = part.replace('"', '\\"')
-            masked.append(f'"{escaped}"')
-        else:
-            masked.append(part)
-    return " ".join(masked)
-
-
 def _run_curl_json(cmd: list[str], retries: int = 2) -> tuple[bool, int, Any, str]:
     """Jalankan perintah curl dan parse JSON + HTTP status code."""
     last_error = ""
     for attempt in range(retries + 1):
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-        )
+        proc = run_curl(cmd)
         if proc.returncode != 0:
             last_error = proc.stderr.strip() or f"curl exit code {proc.returncode}"
             if attempt < retries:

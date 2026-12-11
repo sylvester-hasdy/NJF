@@ -139,8 +139,10 @@ class TestCheckContracts(unittest.TestCase):
     def test_build_curl_command_normalizes_bearer_prefix(self) -> None:
         cmd1 = cc.build_curl_command("curl.exe", cc.DEFAULT_API_URL, cc.build_payload("041126111927"), token="abc123")
         cmd2 = cc.build_curl_command("curl.exe", cc.DEFAULT_API_URL, cc.build_payload("041126111927"), token="Bearer abc123")
-        self.assertIn("Authorization: Bearer abc123", cmd1)
-        self.assertIn("Authorization: Bearer abc123", cmd2)
+        # Token dikirim lewat stdin (curl -K -), TIDAK lewat argumen proses.
+        for cmd in (cmd1, cmd2):
+            self.assertIn('header = "Authorization: Bearer abc123"', cmd.stdin_config)
+            self.assertNotIn("abc123", "\n".join(cmd))
 
     def test_is_funding_true_rehits_funding_url(self) -> None:
         called_urls: list[str] = []
