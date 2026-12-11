@@ -96,3 +96,5 @@ Aplikasi menggunakan file [VERSION](file:///d:/Project/NJF/VERSION) (`1.0.0`) da
 ## Konfigurasi `.env`
 
 Salin `.env.example` menjadi `.env` lalu isi `API_USERNAME` & `API_PASSWORD` (untuk login otomatis pada `check_contract_status.py` & `app_gui.py`) atau `API_TOKEN`.
+
+**Keamanan kredensial:** password login, token, cookie, header tambahan (`EXTRA_HEADERS`), dan body request dikirim ke `curl` lewat **stdin** (`curl -K -`, lihat `curl_secure.py`), bukan sebagai argumen proses, sehingga tidak terlihat di Task Manager atau daftar proses. Perintah `--dry-run` menyamarkan nilainya; tambahkan `--show-secrets` hanya jika memang perlu melihat nilai aslinya.
