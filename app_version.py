@@ -10,6 +10,9 @@ import re
 import shutil
 import subprocess
 import sys
+import urllib.error
+import urllib.parse
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -18,7 +21,20 @@ BASE_DIR = Path(__file__).resolve().parent
 VERSION_FILE = BASE_DIR / "VERSION"
 DEFAULT_REPO = "sylvester-hasdy/NJF"
 DEFAULT_BRANCH = "master"
+GITHUB_API_BASE = "https://api.github.com"
 SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$")
+_REPO_SLUG_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*")
+_BRANCH_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./-]*")
+
+
+def is_safe_repo_slug(value: str) -> bool:
+    """True jika `value` berbentuk 'owner/repo' tanpa karakter yang bisa mengubah URL/argumen."""
+    return bool(_REPO_SLUG_RE.fullmatch(value))
+
+
+def is_safe_branch(value: str) -> bool:
+    """True jika nama branch aman dipakai sebagai argumen git dan bagian URL (tidak diawali '-', tanpa '..')."""
+    return bool(_BRANCH_RE.fullmatch(value)) and ".." not in value
 
 
 @dataclass(frozen=True)
@@ -123,15 +139,12 @@ def _load_env_value(key: str, env_path: Path = BASE_DIR / ".env") -> str:
 
 
 def _resolve_github_token() -> str:
-    """Cari GitHub token dari env/.env atau dari gh CLI jika login."""
-    token = _load_env_value("GITHUB_TOKEN") or _load_env_value("GH_TOKEN")
-    if token:
-        return token
-    if shutil.which("gh"):
-        rc, out, _ = _run_cmd(["gh", "auth", "token"], timeout=5)
-        if rc == 0 and out:
-            return out.strip()
-    return ""
+    """Ambil GitHub token hanya dari konfigurasi eksplisit (GITHUB_TOKEN / GH_TOKEN di env atau .env).
+
+    Sengaja TIDAK mengambil token dari `gh auth token`: kredensial akun lain tidak boleh terpakai
+    diam-diam. Untuk repo publik token tidak diperlukan.
+    """
+    return _load_env_value("GITHUB_TOKEN") or _load_env_value("GH_TOKEN")
 
 
 def _fetch_remote_via_git(
@@ -180,57 +193,69 @@ def _fetch_remote_via_git(
     return remote_version, remote_commit, ""
 
 
+def _github_get(path: str, accept: str, token: str = "", timeout: int = 10) -> tuple[int, str, str]:
+    """GET ke api.github.com di dalam proses ini (tanpa subprocess), mengembalikan (status, body, error).
+
+    Token hanya ada di memori: tidak pernah menjadi argumen proses (terlihat lewat daftar proses),
+    dan dipasang sebagai unredirected header agar tidak ikut diteruskan jika terjadi redirect.
+    Status 0 berarti gagal terhubung (pesan ada di `error`).
+    """
+    request = urllib.request.Request(
+        f"{GITHUB_API_BASE}{path}",
+        headers={"Accept": accept, "User-Agent": "NJF-Contract-Checker"},
+    )
+    if token:
+        request.add_unredirected_header("Authorization", f"Bearer {token}")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return response.status, response.read().decode("utf-8", errors="replace"), ""
+    except urllib.error.HTTPError as exc:
+        try:
+            body = exc.read().decode("utf-8", errors="replace")
+        except OSError:
+            body = ""
+        finally:
+            exc.close()
+        return exc.code, body, ""
+    except (urllib.error.URLError, OSError) as exc:
+        return 0, "", str(getattr(exc, "reason", None) or exc)
+
+
 def _fetch_remote_via_github_api(
     repo: str = DEFAULT_REPO,
     branch: str = DEFAULT_BRANCH,
     token: str = "",
 ) -> tuple[str, str, str]:
-    """Ambil versi file VERSION dan commit terbaru dari GitHub REST API via curl."""
-    curl_bin = shutil.which("curl.exe") or shutil.which("curl")
-    if not curl_bin:
-        return "", "", "curl tidak ditemukan"
-
-    headers = [
-        "-H",
-        "Accept: application/vnd.github+json",
-        "-H",
-        "User-Agent: NJF-Contract-Checker",
-    ]
-    if token:
-        headers.extend(["-H", f"Authorization: Bearer {token}"])
-
+    """Ambil versi file VERSION dan commit terbaru dari GitHub REST API."""
     # 1. Cek commit terbaru di branch
-    commit_url = f"https://api.github.com/repos/{repo}/commits/{branch}"
-    cmd_commit = [curl_bin, "-sS", "--max-time", "10", *headers, commit_url]
-    rc, out, err = _run_cmd(cmd_commit, timeout=12)
-    remote_commit = ""
-    if rc == 0 and out:
-        try:
-            data = json.loads(out)
-            if isinstance(data, dict):
-                if "sha" in data and isinstance(data["sha"], str):
-                    remote_commit = data["sha"][:7]
-                elif "message" in data:
-                    return "", "", f"GitHub API: {data['message']}"
-        except json.JSONDecodeError:
-            pass
-    elif err:
+    status, body, err = _github_get(
+        f"/repos/{repo}/commits/{urllib.parse.quote(branch, safe='/')}",
+        "application/vnd.github+json",
+        token,
+    )
+    if status == 0:
         return "", "", err
 
+    remote_commit = ""
+    try:
+        data = json.loads(body) if body else None
+    except json.JSONDecodeError:
+        data = None
+    if isinstance(data, dict):
+        if isinstance(data.get("sha"), str):
+            remote_commit = data["sha"][:7]
+        elif "message" in data:
+            return "", "", f"GitHub API: {data['message']}"
+
     # 2. Cek file VERSION di branch
-    ver_url = f"https://api.github.com/repos/{repo}/contents/VERSION?ref={branch}"
-    headers_raw = [
-        "-H",
-        "Accept: application/vnd.github.raw+json",
-        "-H",
-        "User-Agent: NJF-Contract-Checker",
-    ]
-    if token:
-        headers_raw.extend(["-H", f"Authorization: Bearer {token}"])
-    rc_v, out_v, _ = _run_cmd([curl_bin, "-sS", "--max-time", "10", *headers_raw, ver_url], timeout=12)
+    status_v, body_v, _ = _github_get(
+        f"/repos/{repo}/contents/VERSION?ref={urllib.parse.quote(branch, safe='')}",
+        "application/vnd.github.raw+json",
+        token,
+    )
     remote_version = ""
-    if rc_v == 0 and out_v and parse_semver(out_v.strip()):
-        remote_version = out_v.strip().lstrip("v")
+    if status_v == 200 and parse_semver(body_v.strip()):
+        remote_version = body_v.strip().lstrip("v")
 
     if not remote_commit and not remote_version:
         return "", "", "Gagal membaca versi dari GitHub API"
@@ -350,6 +375,22 @@ def check_latest_version(
     repo_slug = _load_env_value("APP_GITHUB_REPO", repo_dir / ".env") or repo
     branch_name = _load_env_value("APP_GITHUB_BRANCH", repo_dir / ".env") or branch
 
+    # Nilai dari .env/env dipakai sebagai argumen git dan bagian URL: tolak yang tidak aman.
+    for env_name, env_value, is_safe in (
+        ("APP_GITHUB_REPO", repo_slug, is_safe_repo_slug),
+        ("APP_GITHUB_BRANCH", branch_name, is_safe_branch),
+    ):
+        if not is_safe(env_value):
+            return evaluate_version_status(
+                local_version=local_version,
+                local_commit=local_commit,
+                remote_version="",
+                remote_commit="",
+                source="offline",
+                dirty=dirty,
+                error=f"{env_name} tidak valid: {env_value!r}",
+            )
+
     # Prioritaskan git remote jika folder ini adalah git repo
     if (repo_dir / ".git").exists() and shutil.which("git"):
         r_ver, r_commit, r_err = _fetch_remote_via_git(repo_dir=repo_dir, branch=branch_name)
@@ -365,7 +406,7 @@ def check_latest_version(
     else:
         r_err = "bukan git repository"
 
-    # Fallback ke GitHub REST API (mendukung GITHUB_TOKEN / gh auth token untuk repo private)
+    # Fallback ke GitHub REST API (token opsional, hanya dari GITHUB_TOKEN / GH_TOKEN yang dikonfigurasi eksplisit)
     token = _resolve_github_token()
     api_ver, api_commit, api_err = _fetch_remote_via_github_api(repo=repo_slug, branch=branch_name, token=token)
     if api_ver or api_commit:
